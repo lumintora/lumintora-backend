@@ -48,6 +48,8 @@ func main() {
 	contactHandler := coreh.NewContactHandler(database)
 	careersHandler := coreh.NewCareersHandler(database)
 	certHandler := coreh.NewCertificateHandler(database)
+	blogHandler := coreh.NewBlogHandler(database)
+	hackathonHandler := coreh.NewHackathonHandler(database)
 	sdHandler := coreh.NewSystemDesignHandler(database)
 	hiringHandler := coreh.NewHiringHandler(database)
 	debugHandler := coreh.NewDebugHandler(database)
@@ -112,6 +114,14 @@ func main() {
 		r.Get("/leaderboard", leaderboardHandler.Get)
 		r.Get("/certificates/verify", certHandler.Verify)
 
+		// Community blog (public reads)
+		r.Get("/blog", blogHandler.List)
+		r.Get("/blog/{slug}", blogHandler.Get)
+
+		// Hackathons (public reads)
+		r.Get("/hackathons", hackathonHandler.List)
+		r.Get("/hackathons/{slug}", hackathonHandler.Get)
+
 		// System Design Lab (public — the page works signed-in or out)
 		r.Get("/system-design/challenge", sdHandler.Challenge)
 		r.Post("/system-design/evaluate", sdHandler.Evaluate)
@@ -130,6 +140,18 @@ func main() {
 			r.Use(middleware.JWTAuth)
 
 			r.Post("/feedback", feedbackHandler.Submit)
+
+			// Community blog (authoring)
+			r.Post("/blog", blogHandler.Create)
+			r.Get("/me/blog", blogHandler.Mine)
+			r.Patch("/blog/{slug}", blogHandler.Update)
+			r.Delete("/blog/{slug}", blogHandler.Delete)
+
+			// Hackathons (hosting)
+			r.Post("/hackathons", hackathonHandler.Create)
+			r.Get("/me/hackathons", hackathonHandler.Mine)
+			r.Patch("/hackathons/{slug}", hackathonHandler.Update)
+			r.Delete("/hackathons/{slug}", hackathonHandler.Delete)
 
 			// User
 			r.Get("/me", userHandler.Me)
