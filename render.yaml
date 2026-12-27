@@ -5,6 +5,7 @@ services:
     dockerfilePath: services/monolith/Dockerfile
     dockerContext: .
     plan: free
+    autoDeploy: true
     healthCheckPath: /health
     envVars:
       - key: PORT
