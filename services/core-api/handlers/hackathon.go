@@ -18,26 +18,27 @@ type HackathonHandler struct{ db *sql.DB }
 func NewHackathonHandler(db *sql.DB) *HackathonHandler { return &HackathonHandler{db: db} }
 
 type hackathon struct {
-	ID           string     `json:"id"`
-	Slug         string     `json:"slug"`
-	Title        string     `json:"title"`
-	Organization string     `json:"organization"`
-	HostType     string     `json:"host_type"`
-	Tagline      string     `json:"tagline"`
-	Description  string     `json:"description,omitempty"`
-	Theme        string     `json:"theme"`
-	Mode         string     `json:"mode"`
-	Location     string     `json:"location"`
-	Prize        string     `json:"prize"`
-	Website      string     `json:"website"`
-	ApplyURL     string     `json:"apply_url"`
-	StartsAt     *time.Time `json:"starts_at"`
-	EndsAt       *time.Time `json:"ends_at"`
-	RegisterBy   *time.Time `json:"register_by"`
-	Status       string     `json:"status"`
-	CreatedAt    time.Time  `json:"created_at"`
-	HostID       string     `json:"host_id"`
-	HostName     string     `json:"host_name"`
+	ID            string     `json:"id"`
+	Slug          string     `json:"slug"`
+	Title         string     `json:"title"`
+	Organization  string     `json:"organization"`
+	HostType      string     `json:"host_type"`
+	Tagline       string     `json:"tagline"`
+	Description   string     `json:"description,omitempty"`
+	Theme         string     `json:"theme"`
+	Mode          string     `json:"mode"`
+	Location      string     `json:"location"`
+	Prize         string     `json:"prize"`
+	Website       string     `json:"website"`
+	ApplyURL      string     `json:"apply_url"`
+	StartsAt      *time.Time `json:"starts_at"`
+	EndsAt        *time.Time `json:"ends_at"`
+	RegisterBy    *time.Time `json:"register_by"`
+	Status        string     `json:"status"`
+	CreatedAt     time.Time  `json:"created_at"`
+	HostID        string     `json:"host_id"`
+	HostName      string     `json:"host_name"`
+	Registrations int        `json:"registrations"`
 }
 
 func parseTime(s string) interface{} {
@@ -60,7 +61,7 @@ func scanHackathon(row interface{ Scan(...interface{}) error }, withDesc bool) (
 	var desc string
 	base := []interface{}{&hk.ID, &hk.Slug, &hk.Title, &hk.Organization, &hk.HostType,
 		&hk.Tagline, &hk.Theme, &hk.Mode, &hk.Location, &hk.Prize, &hk.Website, &hk.ApplyURL,
-		&starts, &ends, &regby, &hk.Status, &hk.CreatedAt, &hk.HostID, &hk.HostName}
+		&starts, &ends, &regby, &hk.Status, &hk.CreatedAt, &hk.HostID, &hk.HostName, &hk.Registrations}
 	if withDesc {
 		base = append(base, &desc)
 	}
@@ -89,7 +90,8 @@ const hkCols = `h.id, h.slug, h.title, h.organization, h.host_type,
 	COALESCE(h.tagline,''), COALESCE(h.theme,''), COALESCE(h.mode,''), COALESCE(h.location,''),
 	COALESCE(h.prize,''), COALESCE(h.website,''), COALESCE(h.apply_url,''),
 	h.starts_at, h.ends_at, h.register_by, h.status, h.created_at,
-	h.host_id, u.name`
+	h.host_id, u.name,
+	(SELECT COUNT(*) FROM hackathon_registrations hr WHERE hr.hackathon_id = h.id)`
 
 // GET /api/v1/hackathons — list published (public).
 func (h *HackathonHandler) List(w http.ResponseWriter, r *http.Request) {
@@ -276,4 +278,163 @@ func (h *HackathonHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// lookupHackathon resolves a published hackathon's id and host by slug.
+func (h *HackathonHandler) lookupHackathon(r *http.Request, slug string) (id, hostID string, err error) {
+	err = h.db.QueryRowContext(r.Context(),
+		`SELECT id, host_id FROM hackathons WHERE slug = $1 AND status = 'published'`, slug).Scan(&id, &hostID)
+	return
+}
+
+func (h *HackathonHandler) regCount(r *http.Request, hackathonID string) int {
+	var n int
+	_ = h.db.QueryRowContext(r.Context(),
+		`SELECT COUNT(*) FROM hackathon_registrations WHERE hackathon_id = $1`, hackathonID).Scan(&n)
+	return n
+}
+
+// POST /api/v1/hackathons/{slug}/register — the signed-in user registers to take part.
+func (h *HackathonHandler) Register(w http.ResponseWriter, r *http.Request) {
+	uid := middleware.GetUserID(r)
+	slug := chi.URLParam(r, "slug")
+	var req struct {
+		TeamName string `json:"team_name"`
+		Note     string `json:"note"`
+	}
+	// Body is optional — ignore decode errors on an empty body.
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if len(req.Note) > 500 {
+		req.Note = req.Note[:500]
+	}
+	if len(req.TeamName) > 160 {
+		req.TeamName = req.TeamName[:160]
+	}
+
+	hid, _, err := h.lookupHackathon(r, slug)
+	if err != nil {
+		httputil.Error(w, "hackathon not found", http.StatusNotFound)
+		return
+	}
+	_, err = h.db.ExecContext(r.Context(),
+		`INSERT INTO hackathon_registrations (hackathon_id, user_id, team_name, note)
+		 VALUES ($1,$2,$3,$4)
+		 ON CONFLICT (hackathon_id, user_id)
+		 DO UPDATE SET team_name = EXCLUDED.team_name, note = EXCLUDED.note`,
+		hid, uid, nullStr(req.TeamName), nullStr(req.Note))
+	if err != nil {
+		httputil.Error(w, "could not register you", http.StatusInternalServerError)
+		return
+	}
+	httputil.OK(w, map[string]interface{}{"registered": true, "registrations": h.regCount(r, hid)})
+}
+
+// DELETE /api/v1/hackathons/{slug}/register — the signed-in user withdraws.
+func (h *HackathonHandler) Unregister(w http.ResponseWriter, r *http.Request) {
+	uid := middleware.GetUserID(r)
+	slug := chi.URLParam(r, "slug")
+	hid, _, err := h.lookupHackathon(r, slug)
+	if err != nil {
+		httputil.Error(w, "hackathon not found", http.StatusNotFound)
+		return
+	}
+	_, err = h.db.ExecContext(r.Context(),
+		`DELETE FROM hackathon_registrations WHERE hackathon_id = $1 AND user_id = $2`, hid, uid)
+	if err != nil {
+		httputil.Error(w, "could not update your registration", http.StatusInternalServerError)
+		return
+	}
+	httputil.OK(w, map[string]interface{}{"registered": false, "registrations": h.regCount(r, hid)})
+}
+
+// GET /api/v1/hackathons/{slug}/registration — is the signed-in user registered?
+func (h *HackathonHandler) MyRegistration(w http.ResponseWriter, r *http.Request) {
+	uid := middleware.GetUserID(r)
+	slug := chi.URLParam(r, "slug")
+	hid, _, err := h.lookupHackathon(r, slug)
+	if err != nil {
+		httputil.Error(w, "hackathon not found", http.StatusNotFound)
+		return
+	}
+	var team, note sql.NullString
+	err = h.db.QueryRowContext(r.Context(),
+		`SELECT COALESCE(team_name,''), COALESCE(note,'') FROM hackathon_registrations
+		 WHERE hackathon_id = $1 AND user_id = $2`, hid, uid).Scan(&team, &note)
+	if err == sql.ErrNoRows {
+		httputil.OK(w, map[string]interface{}{"registered": false})
+		return
+	}
+	if err != nil {
+		httputil.Error(w, "could not read your registration", http.StatusInternalServerError)
+		return
+	}
+	httputil.OK(w, map[string]interface{}{"registered": true, "team_name": team.String, "note": note.String})
+}
+
+type registrant struct {
+	Name      string    `json:"name"`
+	Email     string    `json:"email"`
+	TeamName  string    `json:"team_name"`
+	Note      string    `json:"note"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// GET /api/v1/hackathons/{slug}/registrations — the host's list of registrants.
+func (h *HackathonHandler) Registrations(w http.ResponseWriter, r *http.Request) {
+	uid := middleware.GetUserID(r)
+	slug := chi.URLParam(r, "slug")
+	hid, hostID, err := h.lookupHackathon(r, slug)
+	if err != nil {
+		httputil.Error(w, "hackathon not found", http.StatusNotFound)
+		return
+	}
+	if hostID != uid {
+		httputil.Error(w, "only the host can view registrations", http.StatusForbidden)
+		return
+	}
+	rows, err := h.db.QueryContext(r.Context(),
+		`SELECT u.name, u.email, COALESCE(hr.team_name,''), COALESCE(hr.note,''), hr.created_at
+		 FROM hackathon_registrations hr JOIN users u ON u.id = hr.user_id
+		 WHERE hr.hackathon_id = $1 ORDER BY hr.created_at DESC`, hid)
+	if err != nil {
+		httputil.Error(w, "could not load registrations", http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+	list := []registrant{}
+	for rows.Next() {
+		var rg registrant
+		if err := rows.Scan(&rg.Name, &rg.Email, &rg.TeamName, &rg.Note, &rg.CreatedAt); err != nil {
+			httputil.Error(w, "could not read registrations", http.StatusInternalServerError)
+			return
+		}
+		list = append(list, rg)
+	}
+	httputil.OK(w, map[string]interface{}{"registrations": list, "count": len(list)})
+}
+
+// GET /api/v1/me/registrations — hackathons the signed-in user has registered for.
+func (h *HackathonHandler) MyRegistrations(w http.ResponseWriter, r *http.Request) {
+	uid := middleware.GetUserID(r)
+	rows, err := h.db.QueryContext(r.Context(),
+		`SELECT `+hkCols+`
+		 FROM hackathon_registrations hr
+		 JOIN hackathons h ON h.id = hr.hackathon_id
+		 JOIN users u ON u.id = h.host_id
+		 WHERE hr.user_id = $1 ORDER BY hr.created_at DESC`, uid)
+	if err != nil {
+		httputil.Error(w, "could not load your registrations", http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+	list := []hackathon{}
+	for rows.Next() {
+		hk, err := scanHackathon(rows, false)
+		if err != nil {
+			httputil.Error(w, "could not read your registrations", http.StatusInternalServerError)
+			return
+		}
+		list = append(list, hk)
+	}
+	httputil.OK(w, map[string]interface{}{"hackathons": list})
 }

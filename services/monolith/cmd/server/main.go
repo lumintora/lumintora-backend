@@ -153,6 +153,13 @@ func main() {
 			r.Patch("/hackathons/{slug}", hackathonHandler.Update)
 			r.Delete("/hackathons/{slug}", hackathonHandler.Delete)
 
+			// Hackathons (participation)
+			r.Get("/me/registrations", hackathonHandler.MyRegistrations)
+			r.Get("/hackathons/{slug}/registration", hackathonHandler.MyRegistration)
+			r.Post("/hackathons/{slug}/register", hackathonHandler.Register)
+			r.Delete("/hackathons/{slug}/register", hackathonHandler.Unregister)
+			r.Get("/hackathons/{slug}/registrations", hackathonHandler.Registrations)
+
 			// User
 			r.Get("/me", userHandler.Me)
 			r.Patch("/me", userHandler.Update)
